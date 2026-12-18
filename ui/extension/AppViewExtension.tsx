@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import Select, { SingleValue } from 'react-select';
 import PromotionExplorer from '@components-lib/components/PromotionExplorer/PromotionExplorer';
 import type { CellSelection } from '@components-lib/components/PromotionExplorer/PromotionExplorer';
@@ -144,40 +144,26 @@ const setStored = (appNamespace: string, appName: string, name: string) => {
 const strategyKey = (s: PromotionStrategy) => `${s.metadata.namespace}/${s.metadata.name}`;
 
 const AppViewExtension = ({ application, tree }: AppViewComponentProps) => {
+  const appName = application.metadata.name;
+  const appNamespace = application.metadata.namespace;
   const [strategies, setStrategies] = useState<StrategyItem[]>([]);
   const [selectedKey, setSelectedKey] = useState<string>(
-    () => getParam() || getStored(application.metadata.namespace, application.metadata.name),
+    () => getParam() || getStored(appNamespace, appName),
   );
   const [fetchError, setFetchError] = useState<string | null>(null);
 
+  const nodes = useMemo(() => tree.nodes ?? [], [tree]);
+  const strategyNodes = useMemo(
+    () => nodes.filter((node) => node.group === GROUP && node.kind === KIND),
+    [nodes],
+  );
+  const isFallbackTree = nodes.length > 0 && nodes.every((node) => node.uid === '');
+
   useEffect(() => {
-    let cancelled = false;
-    const appName = application.metadata.name;
-    const appNamespace = application.metadata.namespace;
-
-    const nodes = tree.nodes ?? [];
-    const strategyNodes = nodes.filter((node) => node.group === GROUP && node.kind === KIND);
-
     if (strategyNodes.length === 0) {
-      // Argo CD's ApplicationDetails emits a fallback tree built from
-      // application.status.resources (with uid: '' on every node) before the
-      // async /resource-tree request resolves. PromotionStrategyDetails is a
-      // virtual child resource and never appears in that fallback tree, so stay
-      // in the loading state until the real resource tree arrives.
-      const isFallbackTree = nodes.length > 0 && nodes.every((node) => node.uid === '');
-      if (!isFallbackTree) {
-        setFetchError(
-          `No ${KIND} resources found. Make sure this Application manages a PromotionStrategy ` +
-            `and the GitOps Promoter apiserver (${GROUP}) is installed.`,
-        );
-        setStrategies([]);
-        setSelectedKey('');
-      }
-      return () => {
-        cancelled = true;
-      };
+      return;
     }
-
+    let cancelled = false;
     setFetchError(null);
     Promise.all(
       strategyNodes.map(async (node) => {
@@ -208,31 +194,41 @@ const AppViewExtension = ({ application, tree }: AppViewComponentProps) => {
       }),
     )
       .then((parsed) => {
-        if (cancelled) return;
-        setStrategies(parsed);
-        const keys = parsed.map((item) => strategyKey(item.promotionStrategy));
-        const fromUrl = getParam();
-        const fromStored = getStored(appNamespace, appName);
-        const initial =
-          (keys.includes(fromUrl) && fromUrl) ||
-          (keys.includes(fromStored) && fromStored) ||
-          keys[0];
-        setSelectedKey(initial);
-        setParam(initial);
-        setStored(appNamespace, appName, initial);
+        if (!cancelled) setStrategies(parsed);
       })
       .catch((err) => {
         if (cancelled) return;
         const errorMessage = err instanceof Error ? err.message : String(err);
         setFetchError('Failed to load PromotionStrategy: ' + errorMessage);
         setStrategies([]);
-        setSelectedKey('');
       });
-
     return () => {
       cancelled = true;
     };
-  }, [application.metadata.name, application.metadata.namespace, tree]);
+  }, [appName, appNamespace, strategyNodes]);
+
+  const keys = strategies.map((item) => strategyKey(item.promotionStrategy));
+  const effectiveKey = keys.includes(selectedKey) ? selectedKey : (keys[0] ?? '');
+
+  useEffect(() => {
+    if (!effectiveKey) {
+      return;
+    }
+    setParam(effectiveKey);
+    setStored(appNamespace, appName, effectiveKey);
+  }, [effectiveKey, appNamespace, appName]);
+
+  if (strategyNodes.length === 0) {
+    if (isFallbackTree) {
+      return <div>Loading...</div>;
+    }
+    return (
+      <div>
+        {`No ${KIND} resources found. Make sure this Application manages a PromotionStrategy ` +
+          `and the GitOps Promoter apiserver (${GROUP}) is installed.`}
+      </div>
+    );
+  }
 
   if (strategies.length === 0) {
     if (fetchError) {
@@ -241,7 +237,7 @@ const AppViewExtension = ({ application, tree }: AppViewComponentProps) => {
     return <div>Loading...</div>;
   }
 
-  const selected = strategies.find((s) => strategyKey(s.promotionStrategy) === selectedKey);
+  const selected = strategies.find((s) => strategyKey(s.promotionStrategy) === effectiveKey);
 
   const hasDuplicateNames =
     new Set(strategies.map((s) => s.promotionStrategy.metadata.name)).size < strategies.length;
@@ -262,7 +258,7 @@ const AppViewExtension = ({ application, tree }: AppViewComponentProps) => {
               classNamePrefix="strategy-dropdown"
               options={options}
               placeholder="Select a PromotionStrategy"
-              value={options.find((opt) => opt.value === selectedKey) || null}
+              value={options.find((opt) => opt.value === effectiveKey) || null}
               menuPortalTarget={typeof document !== 'undefined' ? document.body : null}
               styles={{ menuPortal: (base) => ({ ...base, zIndex: 2000 }) }}
               onChange={(option: SingleValue<SelectOption>) => {
@@ -280,7 +276,7 @@ const AppViewExtension = ({ application, tree }: AppViewComponentProps) => {
       {selected && (
         <div className="gp-explorer-wrapper">
           <PromotionExplorer
-            key={selectedKey}
+            key={effectiveKey}
             strategy={selected.promotionStrategy}
             scmProvider={selected.scmProvider}
             initialSelection={getSelectionFromUrl()}

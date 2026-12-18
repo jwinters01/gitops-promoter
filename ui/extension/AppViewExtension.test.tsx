@@ -472,6 +472,25 @@ describe('AppViewExtension', () => {
       expect(container.textContent).toContain('Failed to load PromotionStrategy');
       expect(container.textContent).toContain('network failure');
     });
+
+    it('retains URL param and stored selection when fetch fails', async () => {
+      window.history.replaceState(null, '', '/?promotionstrategy=default%2Fstrategy-2');
+      window.localStorage.setItem(
+        'gitops-promoter:lastStrategy:test-ns/test-app',
+        'default/strategy-2',
+      );
+      vi.mocked(fetch).mockRejectedValue(new Error('network failure'));
+
+      await render(makeProps([makeTreeNode('strategy-1'), makeTreeNode('strategy-2')]));
+
+      expect(container.textContent).toContain('Failed to load PromotionStrategy');
+      expect(new URLSearchParams(window.location.search).get('promotionstrategy')).toBe(
+        'default/strategy-2',
+      );
+      expect(window.localStorage.getItem('gitops-promoter:lastStrategy:test-ns/test-app')).toBe(
+        'default/strategy-2',
+      );
+    });
   });
 
   describe('promotion explorer', () => {
